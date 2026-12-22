@@ -4,7 +4,7 @@
 // on the next load, and a cached copy is only a fallback for when there is
 // no signal. Static files are served cache-first and refreshed in the
 // background. Bump CACHE whenever the shell changes.
-const CACHE = "mise-v43";
+const CACHE = "mise-v44";
 const SHELL = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (e) => {
@@ -37,6 +37,9 @@ self.addEventListener("fetch", (e) => {
   // Anything on another domain — relays, the API, fonts — goes straight to
   // the network. Handling it here only adds a way for it to break.
   if (url.origin !== self.location.origin) return;
+
+  // The build stamp is only worth asking for if the answer is current.
+  if (url.pathname.endsWith("/version.txt") && req.mode !== "navigate") return;
 
   // The link fetcher must always be live.
   if (url.pathname.includes("/.netlify/functions/")) return;

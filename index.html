@@ -290,6 +290,8 @@ label.field>span{display:block;font-size:13px;font-weight:600;color:var(--muted)
 .need{margin-top:auto;background:var(--page);border-radius:16px;padding:14px}
 .need span{font-size:12px;color:var(--muted);font-weight:600;display:block;margin-bottom:8px}
 .need p{margin:4px 0;font-size:14.5px;font-weight:600}
+/* The note after an ingredient stays on its line; ".need span" is the heading. */
+.need p span{display:inline;font-size:inherit;margin:0}
 .timerbtn{margin:12px 10px 0;background:var(--panel);border:1.5px solid var(--orange);color:var(--orange);border-radius:100px;text-align:center;padding:13px;font-weight:700;font-size:15px;width:calc(100% - 20px)}
 .timerbtn.running{background:var(--orange);color:#fff}
 .cookbtns{display:flex;gap:10px;padding:10px 10px 0}
@@ -542,7 +544,7 @@ p.help{font-size:13px;color:var(--muted);margin:-6px 0 0;line-height:1.45}
 <div class="toast" id="toast"></div>
 
 <script>
-const BUILD = "2026-11-10b";
+const BUILD = "2026-12-22a";
 const KEY = "mise.v1";
 const Store = (() => {
   let ok = false;
@@ -567,6 +569,7 @@ const uid = () => Math.random().toString(36).slice(2,10);
    yesterday — and anywhere east of UTC it turned over in the evening. */
 const isoOf = d => d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
 const todayISO = () => isoOf(new Date());
+const weekOf = iso => Array.from({ length: 7 }, (_, i) => addDays(startOfWeek(iso), i));
 const addDays = (iso,n) => { const d = new Date(iso+"T12:00:00"); d.setDate(d.getDate()+n); return isoOf(d); };
 
 /* The plan week runs Saturday to Friday, so the weekend sits at the front
@@ -632,7 +635,8 @@ function fmtNum(n){
 }
 
 function parseIngredient(raw){
-  let line = raw.replace(/^[-•*·–—\s]+/, "").trim();
+  // "1,000ml" and "1⁄2" (the typographer's slash) were both read as 1.
+  let line = raw.replace(/^[-•*·–—\s]+/, "").replace(/⁄/g, "/").replace(/(\d),(?=\d{3}(?!\d))/g, "$1").trim();
   if (!line) return null;
   let note = "";
   const comma = line.indexOf(",");
@@ -684,12 +688,22 @@ function parseIngredient(raw){
 }
 
 const STOP = new Set(["fresh","freshly","large","small","medium","chopped","diced","sliced","minced","ground","finely","roughly","plain","free","range","ripe","whole","dried","tinned","of","the","a","an","and","or","to","taste","good","quality","extra","virgin","optional","for","serving","plus","more"]);
+/* One form for singular and plural, so "1 apple" and "6 apples" are the same
+   food. "es" only comes off where English adds it (tomatoes, radishes,
+   boxes); taking it off everything turned apples into "appl" and olives into
+   "oliv", which matched nothing. */
+const ODD_PLURALS = { leaves:"leaf", loaves:"loaf", halves:"half", knives:"knife", chillies:"chilli", chilies:"chili", cookies:"cookie", brownies:"brownie", smoothies:"smoothie", pies:"pie" };
+function singular(w){
+  if (Object.prototype.hasOwnProperty.call(ODD_PLURALS, w)) return ODD_PLURALS[w];
+  if (w.length > 4 && w.endsWith("ies")) return w.slice(0,-3) + "y";
+  if (/(oes|shes|ches|xes|zes|sses)$/.test(w)) return w.slice(0,-2);
+  return w.length > 2 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0,-1) : w;
+}
 function ingKey(name){
   return name.toLowerCase()
     .replace(/\(.*?\)/g,"").replace(/[^a-z\s]/g," ")
     .split(/\s+/).filter(w => w && !STOP.has(w))
-    .map(w => w.endsWith("ies") ? w.slice(0,-3)+"y" : (w.endsWith("es") && w.length>4 ? w.slice(0,-2) : (w.endsWith("s") && !w.endsWith("ss") ? w.slice(0,-1) : w)))
-    .join(" ").trim();
+    .map(singular).join(" ").trim();
 }
 
 function parseRecipeText(text){
@@ -705,16 +719,23 @@ function parseRecipeText(text){
     const gap = blankBefore; blankBefore = false;
     const low = l.toLowerCase();
     if (!title && mode === "head" && l.length < 90 && !/^\d/.test(l)) { title = l.replace(/[:.]$/,""); continue; }
+    // Headings and serving lines are short labels. A method step can open
+    // with "For the sauce, melt…" or mention "(makes 12)", and treating it as
+    // a label threw the whole step away.
+    const label = /:$/.test(l) ? l.length < 50 : l.length < 40 && l.split(/\s+/).length <= 5 && !/[.!,;]/.test(l);
     const sv = low.match(/(?:serves|servings?|makes|feeds)\D{0,4}(\d+)/);
-    if (sv) { serves = Math.min(24, parseInt(sv[1])); continue; }
+    if (sv && (/^(serves|servings?|makes|feeds)\b/.test(low) ? l.length < 40
+             : mode !== "steps" && l.length < 60 && !COOK_VERBS.test(l))) { serves = Math.min(24, parseInt(sv[1])); continue; }
     // A timing line is short and labelled ("Total time: 45 min"). A method
     // step that happens to mention minutes must never be mistaken for one.
     if (!mins && l.length < 46 && /\b(time|ready in|takes)\b/.test(low)){
       const tm = low.match(/(\d+)\s*(?:hr|hour)s?\s*(?:(\d+)\s*min)?|(\d+)\s*min/);
       if (tm){ mins = tm[1] ? parseInt(tm[1])*60 + (tm[2]?parseInt(tm[2]):0) : parseInt(tm[3]); continue; }
     }
-    if (/^(ingredients|you(?:'ll)? need|for the)\b/i.test(l)) { mode = "ing"; if (/^for the/i.test(l)) ing.push({heading:l.replace(/[:]$/,"")}); continue; }
-    if (/^(method|instructions?|steps|directions|to cook|how to)\b/i.test(l)) { mode = "steps"; continue; }
+    // Inside the method, "For the sauce" titles the steps that follow it.
+    if (label && mode === "steps" && /^for the\b/i.test(l)) continue;
+    if (label && /^(ingredients|you(?:'ll)? need|for the)\b/i.test(l)) { mode = "ing"; if (/^for the/i.test(l)) ing.push({heading:l.replace(/[:]$/,"")}); continue; }
+    if (label && /^(method|instructions?|steps|directions|to cook|how to)\b/i.test(l)) { mode = "steps"; continue; }
 
     const looksStep = l.length > 70 || /^\d+[.)]\s/.test(l) || /^(heat|add|stir|cook|simmer|bake|season|serve|preheat|mix|pour|bring|remove|place|fry|roast|drain|whisk|combine|reduce|cover|chop|slice|put|leave|transfer|scatter|finish|meanwhile|once|when)\b/i.test(l);
     const looksIng = /^[\d½⅓⅔¼¾⅛]/.test(l) || (l.length < 62 && /^(a|an|one|two|three|four|five|six|handful|pinch|bunch|salt|pepper|olive oil)\b/i.test(l));
@@ -729,7 +750,7 @@ function parseRecipeText(text){
 
     if (mode === "steps" || (mode === "ing" && strongStep) || (mode !== "ing" && looksStep && !looksIng)) {
       mode = "steps";
-      steps.push(l.replace(/^\d+[.)]\s*/,""));
+      steps.push(l.replace(/^(method|instructions?|steps|directions)\s*:\s*/i,"").replace(/^\d+[.)]\s*/,""));
     } else {
       mode = mode === "head" ? "ing" : mode;
       const p = parseIngredient(l);
@@ -825,9 +846,12 @@ function reclassify(d){
    Four routes, best first. Sites vary wildly, so if one comes up empty
    the next one tries a different assumption about the markup. */
 
-const stripTags = s => String(s).replace(/<[^>]*>/g,"")
-  .replace(/&amp;/g,"&").replace(/&#39;/g,"'").replace(/&quot;/g,'"')
-  .replace(/&nbsp;/g," ").replace(/&frac12;/g,"½").replace(/&frac14;/g,"¼")
+/* Sites write apostrophes, fractions and degree signs as codes ("&#8217;",
+   "&frac34;", "&deg;"), and some encode them twice. The browser's own parser
+   knows them all; it runs on an inert document, so nothing in the text can
+   load or run. */
+const decodeText = s => s.includes("&") ? (new DOMParser().parseFromString(s, "text/html").documentElement.textContent || "") : s;
+const stripTags = s => decodeText(decodeText(String(s).replace(/<[^>]*>/g,"")).replace(/<\/?[a-z][^>]*>/gi," "))
   .replace(/\s+/g," ").trim();
 
 function domFrom(html){
@@ -836,11 +860,15 @@ function domFrom(html){
 
 function durMins(d){
   if (!d) return 0;
-  // Many recipe plugins write a day part ("P0DT1H30M"). The old pattern
-  // stopped at the D, read nothing, and the recipe was saved as 30 minutes.
-  // T stays optional because some sites leave it out ("P1H30M").
-  const m = String(d).match(/P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?/);
-  return m ? (m[1]?parseInt(m[1])*1440:0) + (m[2]?parseInt(m[2])*60:0) + (m[3]?parseInt(m[3]):0) : 0;
+  const txt = String(d).replace(/,/g, "."), n = v => parseFloat(v) || 0;
+  // The full ISO form: years, months, weeks and days, then T and the time.
+  // Sites publish all sorts of it ("P0Y0M0DT2H15M0S", "PT5400S", "PT1.5H"),
+  // and anything unread was saved as 30 minutes.
+  let m = txt.match(/P(?:[\d.]+Y)?(?:[\d.]+M)?(?:([\d.]+)W)?(?:([\d.]+)D)?T(?:([\d.]+)H)?(?:([\d.]+)M)?(?:([\d.]+)S)?/);
+  if (m) return Math.round(n(m[1])*10080 + n(m[2])*1440 + n(m[3])*60 + n(m[4]) + n(m[5])/60);
+  // Some leave the T out ("P1H30M").
+  m = txt.match(/P(?:([\d.]+)D)?(?:([\d.]+)H)?(?:([\d.]+)M)?/);
+  return m ? Math.round(n(m[1])*1440 + n(m[2])*60 + n(m[3])) : 0;
 }
 
 /* ---- nutrition ----
@@ -1300,6 +1328,12 @@ function canonSeeds(d){
     if (!r || r.source !== "Built in" || !seedTitleSet.has(r.title) || r.id === seedId(r.title)) return;
     moved[r.id] = seedId(r.title); r.id = moved[r.id];
   });
+  // Starters installed by an older build and never touched since carry their
+  // install date in both stamps. Put them at 1 as well, for the same reason.
+  d.recipes.forEach(r => {
+    if (r && r.source === "Built in" && /^seed-/.test(r.id) && r.added > 1 &&
+        Math.abs((r.updated || r.added) - r.added) < 1000) r.added = r.updated = 1;
+  });
   const best = {};
   d.recipes.forEach(r => {
     if (!r) return;
@@ -1321,7 +1355,10 @@ function canonSeeds(d){
 function seedRecipes(){
   const R = (title,mins,serves,tags,ing,steps) => ({
     id: seedId(title), title, mins, serves, tags, fav:false, source:"Built in", image:"",
-    ing: ing.map(parseIngredient).filter(Boolean), steps, added: Date.now(), updated: Date.now()
+    // Dated 1, not today: every device has the same ten under the same ids, so
+    // an untouched starter must lose to any real edit or deletion. Stamped
+    // with the install date, joining from a new phone undid both.
+    ing: ing.map(parseIngredient).filter(Boolean), steps, added: 1, updated: 1
   });
   return [
     R("Cabbage and bacon fry-up",20,2,["quick","dinner"],
@@ -1470,6 +1507,7 @@ function normaliseRecipe(r){
   r.mins = Math.max(0, parseInt(r.mins) || 30);
   r.fav = !!r.fav;
   if (typeof r.image !== "string") r.image = "";
+  if (r.image) delete r.imageStripped;
   if (typeof r.source !== "string") r.source = "";
   r.lastCooked = Number(r.lastCooked) || 0;
   if (!r.added) r.added = Date.now();
@@ -1503,9 +1541,13 @@ function normaliseDb(d){
   // were kept per week, is a finished shop. Dropping undated ticks rather
   // than dating them into this week means a device still on an older build
   // can't keep feeding last week's ticks back in through sync.
-  const keepFrom = addDays(d.weekStart, -7), dated = /^\d{4}-\d\d-\d\d\|/;
+  // Counted from the week on view or the current one, whichever is earlier:
+  // looking a fortnight ahead must not clear the shop you are in the middle of.
+  const thisWeek = startOfWeek(todayISO());
+  const keepFrom = addDays(d.weekStart < thisWeek ? d.weekStart : thisWeek, -7), dated = /^\d{4}-\d\d-\d\d\|/;
   for (const m of [d.ticked, d.tickedTs])
     for (const k of Object.keys(m)) if (!dated.test(k) || k.slice(0,10) < keepFrom) delete m[k];
+  delete d.photosStripped; delete d.stripMarks;   // these describe a sent copy, not a shelf
   d.recipes = d.recipes.map(normaliseRecipe).filter(Boolean);
   canonSeeds(d);
   return d;
@@ -1525,7 +1567,11 @@ if (db.sync.token && /^sk-ant-/i.test(db.sync.token.trim())){
   purgedToken = true;
   Store.save(db);
 }
-const save = () => { const r = Store.save(db); schedulePush(); return r; };
+/* A full device used to go unmentioned: the write failed, the screen said
+   "Saved", and the change was gone on the next open. The warning holds the
+   toast for a few seconds so the success message behind it can't replace it. */
+const persist = () => { const r = Store.save(db); if (!r && Store.persistent) warnFull(); return r; };
+const save = () => { const r = persist(); schedulePush(); return r; };
 const touch = r => { r.updated = Date.now(); return r; };
 
 /* ============================================================
@@ -1575,8 +1621,16 @@ function mergeDb(local, remote){
       // …which only applies when the sender says it stripped them. Doing it
       // for every photo-less copy meant "Remove photo" never reached the
       // other device, which kept the photo and later handed it back.
-      if (remote.photosStripped && !r.image && mine.image) r.image = mine.image;
+      const stripped = r.imageStripped || (remote.photosStripped && !remote.stripMarks);
+      if (stripped && !r.image && mine.image){ r.image = mine.image; delete r.imageStripped; }
+      r.lastCooked = Math.max(r.lastCooked || 0, mine.lastCooked || 0);
       byId[r.id] = r; stats.updated++;
+    } else {
+      // Mine stands, but take what the other side knows that isn't an edit:
+      // when it was last cooked, and a photo that was only ever left out.
+      mine.lastCooked = Math.max(r.lastCooked || 0, mine.lastCooked || 0);
+      if (mine.imageStripped && !mine.image && r.image){ mine.image = r.image; delete mine.imageStripped; }
+      else if (!mine.image && r.imageStripped && stamp(r) === stamp(mine)) mine.imageStripped = true;
     }
   });
 
@@ -1676,8 +1730,11 @@ function syncPayload(){
   // whole shelf won't fit, send the recipes without them rather than let
   // the sync fail outright.
   if (JSON.stringify(copy).length > 900000){
-    copy.recipes.forEach(r => { if (r.image && r.image.startsWith("data:")) r.image = ""; });
-    copy.photosStripped = true;
+    // Marked on each recipe, so the mark survives the other device editing the
+    // recipe and sending it back. A mark on the whole copy was lost there,
+    // and the blank came home looking like "Remove photo".
+    copy.recipes.forEach(r => { if (r.image && r.image.startsWith("data:")){ r.image = ""; r.imageStripped = true; } });
+    copy.photosStripped = true; copy.stripMarks = true;
   }
   return copy;
 }
@@ -1712,13 +1769,15 @@ async function gistCreate(){
 }
 
 async function gistRead(){
-  const j = await gistCall("/gists/" + db.sync.gistId, { method: "GET" });
+  // Never from the browser's cache: a copy even a minute old can predate the
+  // other device's last push, and the write that follows would undo it.
+  const j = await gistCall("/gists/" + db.sync.gistId, { method: "GET", cache: "no-store" });
   const f = j.files && j.files[SYNC_FILE];
   // A store with no file in it yet is genuinely empty, and safe to write
   // into. Everything else that goes wrong here throws — see syncNow.
   if (!f) return null;
   if (f.truncated && f.raw_url){
-    const r = await fetch(f.raw_url);
+    const r = await fetch(f.raw_url, { cache: "no-store" });
     if (!r.ok) throw new Error("Could not read the sync store (" + r.status + ")");
     return JSON.parse(await r.text());
   }
@@ -1763,14 +1822,14 @@ async function syncNow(quiet){
       // they drew from; until they redraw, a tap on the star edits the copy
       // just replaced, says it worked, and saves nothing — for the length of
       // the upload, or for good if the upload fails.
-      Store.save(db); renderRecipes();
+      persist(); renderRecipes();
       if (!quiet && (stats.added || stats.updated || stats.removed)){
         toast("Merged: " + stats.added + " new, " + stats.updated + " updated");
       }
     }
     await gistWrite();
     db.sync.lastSync = Date.now();
-    Store.save(db);
+    persist();
     if (!quiet) toast("Synced");
     renderRecipes();
   } catch(err){
@@ -1787,34 +1846,52 @@ async function syncNow(quiet){
 function avoidWords(){
   return (db.settings.avoid || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
 }
+/* Whole words, singular and plural alike: "nut" used to hide butternut squash
+   while "prawns" let king prawn through. Compounds still count — "nut" is
+   peanut and walnut, "fish" is swordfish and fishcake — because missing one
+   of those is the worse mistake. NOT_REALLY lists the few that only look
+   like it. */
+const NOT_REALLY = new Set(["butternut","coconut","doughnut","peppercorn"]);
+const COMPOUND_TAIL = /^(meat|cake|stick|finger|ball|bread|nog|shake|loaf|pie|paste|sauce|oil|butter|milk|y)$/;
+function avoidHit(token, w){
+  if (token === w) return true;
+  if (w.length < 3 || NOT_REALLY.has(token)) return false;
+  return (token.endsWith(w) && token.length - w.length >= 3) ||
+         (token.startsWith(w) && COMPOUND_TAIL.test(token.slice(w.length)));
+}
+const foodTokens = t => String(t).toLowerCase().split(/[^a-zà-ÿ]+/).filter(Boolean).map(singular);
 function isAvoided(r){
-  const words = avoidWords();
+  const words = avoidWords().map(foodTokens).filter(w => w.length);
   if (!words.length) return false;
-  const hay = (r.title + " " + r.tags.join(" ") + " " + r.ing.map(i => i.name).join(" ")).toLowerCase();
-  return words.some(w => hay.includes(w));
+  return [r.title].concat(r.tags, r.ing.map(i => i.name)).map(foodTokens).some(hay =>
+    words.some(w => hay.some((_, at) => w.every((x, k) => at + k < hay.length && avoidHit(hay[at + k], x)))));
 }
 const visibleRecipes = () => db.recipes.filter(r => !isAvoided(r));
 
 
 function stepNeeds(r, text){
-  const low = text.toLowerCase();
+  const low = text.toLowerCase() + " " + ingKey(text);
   return r.ing.filter(i => {
     const k = ingKey(i.name);
     if (!k) return false;
     return k.split(" ").some(w => w.length > 3 && low.includes(w));
   }).slice(0,5);
 }
+const STEP_NUM = "(\\d+\\s+\\d+\\s*\\/\\s*\\d+|\\d+\\s*\\/\\s*\\d+|\\d+\\s*[½⅓⅔¼¾⅛⅜⅝⅞⅕⅖⅗⅘⅙⅚]|[½⅓⅔¼¾⅛⅜⅝⅞⅕⅖⅗⅘⅙⅚]|\\d+(?:\\.\\d+)?)";
+const STEP_TIME = new RegExp(STEP_NUM + "\\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\\b", "i");
 function stepSeconds(text){
-  // Whole words only: "2 minced garlic" is not a two-minute step. And an
-  // hours figure takes the minutes straight after it, so "1 hour 30
-  // minutes" is ninety, not sixty.
-  const m = text.match(/(\d+)\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\b/i);
+  // Whole words only: "2 minced garlic" is not a two-minute step. The whole
+  // number is read, fraction and all — taking just the digits beside the
+  // unit made "1.5 hours" five hours. And an hours figure takes the minutes
+  // straight after it, so "1 hour 30 minutes" is ninety, not sixty.
+  text = String(text).replace(/⁄/g, "/");
+  const m = text.match(STEP_TIME);
   if (!m) return 0;
-  const n = parseInt(m[1]), u = m[2].toLowerCase();
-  if (u.startsWith("s")) return n;
-  if (u.startsWith("m")) return n*60;
+  const n = numFrom(m[1]) || 0, u = m[2].toLowerCase();
+  if (u.startsWith("s")) return Math.round(n);
+  if (u.startsWith("m")) return Math.round(n*60);
   const more = text.slice(m.index + m[0].length).match(/^\s*(?:and\s+)?(\d+)\s*(?:minutes?|mins?)\b/i);
-  return n*3600 + (more ? parseInt(more[1])*60 : 0);
+  return Math.round(n*3600) + (more ? parseInt(more[1])*60 : 0);
 }
 
 
@@ -1836,7 +1913,9 @@ const isPudding = r => (r.tags || []).some(t => t === "pudding" || t === "desser
    a batch day marked while the plan is still half-filled finds its pot. */
 function batchSource(day, recipeId){
   let before = null, first = null;
-  for (const d of weekDays()){
+  // The week this day falls in, not the one the Plan screen is showing:
+  // Inspire me plans for today even while next week is on view.
+  for (const d of weekOf(day)){
     for (const sl of SLOTS){
       const v = (db.plan[d] || {})[sl];
       if (!v || v.batch || v.id !== recipeId) continue;
@@ -1851,7 +1930,7 @@ function batchSource(day, recipeId){
    own share isn't counted — it is whatever is left over. */
 function batchClaimed(cookDay, recipeId){
   let n = 0;
-  for (const d of weekDays()){
+  for (const d of weekOf(cookDay)){
     for (const sl of SLOTS){
       const v = (db.plan[d] || {})[sl];
       if (!v || !v.batch || v.id !== recipeId) continue;
@@ -1910,9 +1989,15 @@ const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 let toastT;
-function toast(msg){
+let holdToast = 0;
+function toast(msg, ms){
+  if (Date.now() < holdToast) return;
   const t = $("#toast"); t.textContent = msg; t.classList.add("on");
-  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), 2600);
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), ms || 2600);
+}
+function warnFull(){
+  toast("Not saved: this device's storage is full. Remove a photo or two, or this will be lost when you close the app.", 7000);
+  holdToast = Date.now() + 5000;
 }
 
 /* The sheet reuses one panel element, so a listener left on it outlives the
@@ -2016,7 +2101,7 @@ const TITLES = { home:"Tonight", shelf:"Your shelf", detail:"", plan:"This week"
 
 let current = "home";
 function go(name){
-  if (rollWeek()) Store.save(db);
+  if (rollWeek()) persist();
   current = name;
   $$(".screen").forEach(s => s.classList.remove("on"));
   const el = $("#s-" + name);
@@ -2102,7 +2187,7 @@ function leftoverMatches(){
    the whole shelf stays reachable and a small shelf still answers. */
 function inspirePool(exclude){
   const planned = new Set();
-  weekDays().forEach(d => SLOTS.forEach(sl => {
+  weekOf(todayISO()).forEach(d => SLOTS.forEach(sl => {
     const e = (db.plan[d] || {})[sl];
     if (e) planned.add(e.id);
   }));
@@ -2430,7 +2515,9 @@ function openRecipe(id){
   const r = db.recipes.find(x => x.id === id);
   if (!r) return;
   detailId = id; detailServes = r.serves; detailTab = "ing";
-  if (current !== "detail") detailFrom = current;
+  // Not "add": after saving an edit that is where you are, and Back went to an
+  // empty form instead of where the recipe was opened from.
+  if (current !== "detail" && current !== "add") detailFrom = current;
   go("detail"); renderDetail();
 }
 
@@ -2674,7 +2761,7 @@ document.addEventListener("click", e => {
 /* ============================================================
    COOK MODE
    ============================================================ */
-let cookR = null, cookI = 0, cookServes = 0, wakeLock = null, tHandle = null, tEnd = 0;
+let cookR = null, cookI = 0, cookServes = 0, wakeLock = null, tHandle = null;
 
 /* Cook mode showed the recipe's own quantities whatever you had scaled it
    to on the detail screen, so a tray scaled to six was cooked to the
@@ -2691,17 +2778,29 @@ async function startCook(id, serves){
   // the honest signal that you cooked it, and plenty of cooks never tap
   // through the final step. Inspire me reads this to stop offering back
   // what you ate last night.
-  cookR.lastCooked = Date.now(); touch(cookR); save();
+  // Not touched as an edit: sync keeps the newest whole recipe, so cooking
+  // from an old copy used to beat a real correction made on another device.
+  // mergeDb carries lastCooked across on its own.
+  cookR.lastCooked = Date.now(); save();
   $("#cook").classList.add("on");
   document.documentElement.classList.add("lock-cook");
   $("#cookName").textContent = cookR.title;
   renderCook();
-  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch(e){}
+  await keepAwake();
 }
+/* The browser drops the wake lock whenever the app is hidden, so answering a
+   message mid-recipe left the screen free to sleep. Ask again on return. */
+async function keepAwake(){
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch(e){}
+  if (wakeLock && !$("#cook").classList.contains("on")){ try { wakeLock.release(); } catch(e){} wakeLock = null; }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && $("#cook").classList.contains("on")) keepAwake();
+});
 function stopCook(){
   $("#cook").classList.remove("on");
   document.documentElement.classList.remove("lock-cook");
-  clearInterval(tHandle); tHandle = null;
+  stopTimers();
   if (wakeLock){ try { wakeLock.release(); } catch(e){} wakeLock = null; }
 }
 function renderCook(){
@@ -2726,30 +2825,56 @@ function renderCook(){
       '<p>' + esc((i.qty!==null&&i.qty!==undefined ? fmtNum(i.qty*k) + (i.unit?" "+i.unit:"") + " " : "") + i.name) +
       (i.note ? '<span style="color:var(--muted);font-weight:500">, ' + esc(i.note) + '</span>' : "") +
       '</p>').join("") + '</div>' : "");
-  $("#cookTimerWrap").innerHTML = secs
-    ? '<button class="timerbtn" id="tBtn">▷ Start ' + (secs >= 60 ? Math.round(secs/60) + " min" : secs + " sec") + ' timer</button>' : "";
-  if (secs) $("#tBtn").onclick = () => runTimer(secs);
-
   $("#cookPrev").disabled = cookI === 0;
   $("#cookNext").textContent = cookI === total-1 ? "Done" : "Next";
-  clearInterval(tHandle); tHandle = null;
+  renderTimers(secs);
   $("#cookCard").scrollTop = 0;
 }
+
+/* Timers belong to the cook, not to the step on screen. Moving to another
+   step used to cancel the one running, without a word. Each now keeps going
+   wherever you are, says which step it is for, and several can run at once —
+   the rice and the sauce rarely finish together. */
+let timers = [];
+const stopTimers = () => { timers = []; clearInterval(tHandle); tHandle = null; };
+function timerLabel(t){
+  if (t.done) return "Step " + (t.step+1) + " timer finished ✕";
+  const left = Math.max(0, Math.round((t.end - Date.now())/1000));
+  return "◼ Step " + (t.step+1) + " · " + String(Math.floor(left/60)).padStart(2,"0") + ":" + String(left%60).padStart(2,"0");
+}
+function renderTimers(secs){
+  if (secs === undefined) secs = stepSeconds(cookR.steps[cookI]);
+  $("#cookTimerWrap").innerHTML =
+    timers.map((t,n) => '<button class="timerbtn' + (t.done ? "" : " running") + '" id="tRun' + n + '">' + timerLabel(t) + '</button>').join("") +
+    (secs && !timers.some(t => t.step === cookI)
+      ? '<button class="timerbtn" id="tBtn">▷ Start ' + (secs >= 60 ? timerLength(secs) : secs + " sec") + ' timer</button>' : "");
+  timers.forEach((t,n) => { document.getElementById("tRun" + n).onclick = () => {
+    timers = timers.filter(x => x !== t);
+    if (!timers.length) stopTimers();
+    renderTimers();
+  }; });
+  const start = $("#tBtn");
+  if (start) start.onclick = () => runTimer(secs);
+}
+const timerLength = secs => mins(Math.round(secs/60));
 function runTimer(secs){
-  tEnd = Date.now() + secs*1000;
-  const btn = $("#tBtn"); btn.classList.add("running");
-  clearInterval(tHandle);
-  tHandle = setInterval(() => {
-    const left = Math.max(0, Math.round((tEnd - Date.now())/1000));
-    btn.textContent = "◼ " + String(Math.floor(left/60)).padStart(2,"0") + ":" + String(left%60).padStart(2,"0");
-    if (left <= 0){
-      clearInterval(tHandle); tHandle = null;
-      btn.classList.remove("running"); btn.textContent = "Timer finished";
+  timers.push({ step: cookI, end: Date.now() + secs*1000, done: false });
+  renderTimers();
+  if (!tHandle) tHandle = setInterval(tickTimers, 250);
+}
+function tickTimers(){
+  let finished = false;
+  timers.forEach((t,n) => {
+    if (!t.done && t.end <= Date.now()){
+      t.done = finished = true;
       if (navigator.vibrate) navigator.vibrate([400,150,400,150,400]);
-      toast("Timer finished — step " + (cookI+1));
+      toast("Timer finished — step " + (t.step+1));
     }
-  }, 250);
-  btn.onclick = () => { clearInterval(tHandle); tHandle = null; renderCook(); };
+    const b = document.getElementById("tRun" + n);
+    if (b && !t.done) b.textContent = timerLabel(t);
+  });
+  if (finished) renderTimers();
+  if (timers.every(t => t.done)){ clearInterval(tHandle); tHandle = null; }
 }
 $("#cookClose").onclick = stopCook;
 $("#cookPrev").onclick = () => { if (cookI > 0){ cookI--; renderCook(); } };
@@ -3124,7 +3249,20 @@ $("#addTabs").addEventListener("click", e => {
   ["text","photo","link"].forEach(t => $("#tab-" + t).style.display = (t === b.dataset.t ? "" : "none"));
 });
 
+/* An import can finish long after it started. Whatever is in the form by then
+   — a recipe being edited, another draft — must not be overwritten by it, so
+   each one notes the form's state at the start and gives up if it has moved
+   on. One that does land is always a new recipe, never the one last edited. */
+let formGen = 0;
+function landImport(gen, d){
+  if (gen !== formGen){ toast("An earlier import finished after you moved on, so it was left out"); return false; }
+  editingId = null;
+  $("#saveRecipe").textContent = "Save to the shelf";
+  showDraft(d);
+  return true;
+}
 function showDraft(d){
+  formGen++;
   draft = d;
   $("#editWrap").style.display = "";
   $("#eTitle").value = d.title;
@@ -3141,7 +3279,7 @@ function status(el, msg, err){
 }
 
 $("#parseText").onclick = async () => {
-  const raw = $("#pasteBox").value.trim();
+  const raw = $("#pasteBox").value.trim(), gen = formGen;
   if (!raw) return toast("Paste a recipe first");
   let d = sanitiseRecipe(parseRecipeText(raw));
   if (db.settings.apiKey){
@@ -3149,7 +3287,7 @@ $("#parseText").onclick = async () => {
     try { const ai = await aiParse(raw); if (ai && ai.ing.length) d = ai; }
     catch(e){ toast("Key failed — used the built-in reader"); }
   }
-  d.source = "Pasted"; showDraft(d);
+  d.source = "Pasted"; landImport(gen, d);
 };
 
 /* ---- image preparation: OCR lives or dies on this ---- */
@@ -3631,6 +3769,7 @@ If there is no recipe in these photos, reply {"error":"no recipe"}.` });
 
 $("#readShots").onclick = async () => {
   if (!shots.length) return;
+  const gen = formGen, late = () => gen !== formGen;
   $("#editWrap").style.display = "none";
   $("#rawWrap").style.display = "none";
 
@@ -3640,8 +3779,8 @@ $("#readShots").onclick = async () => {
       const d = await readWithKey();
       if (d && d.ing.length){
         d.source = "Photo";
-        status("#ocrStatus", "Read it. Give the quantities a glance before saving.");
-        return showDraft(d);
+        if (landImport(gen, d)) status("#ocrStatus", "Read it. Give the quantities a glance before saving.");
+        return;
       }
       status("#ocrStatus", "Nothing usable came back — trying on-device reading…", true);
     } catch(err){
@@ -3653,10 +3792,11 @@ $("#readShots").onclick = async () => {
   let all = "";
   let conf = 0;
   for (let i = 0; i < shots.length; i++){
+    if (late()) return;
     status("#ocrStatus", "Reading page " + (i+1) + " of " + shots.length + "…");
     try {
       const r = await ocrCanvas(prepForOcr(bakeShot(shots[i], 2000)),
-        p => status("#ocrStatus", "Reading page " + (i+1) + " of " + shots.length + " — " + Math.round(p*100) + "%"));
+        p => late() || status("#ocrStatus", "Reading page " + (i+1) + " of " + shots.length + " — " + Math.round(p*100) + "%"));
       all += (all ? "\n" : "") + tidyOcr(r.text);
       conf = Math.max(conf, r.confidence);
     } catch(err){
@@ -3665,6 +3805,7 @@ $("#readShots").onclick = async () => {
     }
   }
 
+  if (late()) return landImport(gen);
   $("#rawText").value = all;
   $("#rawWrap").style.display = "";
 
@@ -3678,7 +3819,7 @@ $("#readShots").onclick = async () => {
 
   const d = sanitiseRecipe(parseRecipeText(all));
   status("#ocrStatus", "Read it with " + Math.round(conf) + "% confidence. Check every line — quantities are what it gets wrong most.");
-  if (d && d.ing.length){ d.source = "Photo"; showDraft(d); }
+  if (d && d.ing.length){ d.source = "Photo"; landImport(gen, d); }
   else status("#ocrStatus", "The text came out but I couldn't find a recipe shape in it. Tidy it below and try again.", true);
 };
 
@@ -3688,7 +3829,7 @@ $("#parseRaw").onclick = () => {
   const d = sanitiseRecipe(parseRecipeText(raw));
   if (!d || !d.ing.length) return toast("Still can't find ingredients in that");
   d.source = "Photo";
-  showDraft(d);
+  landImport(formGen, d);
   status("#ocrStatus", "Done — check it over below.");
 };
 
@@ -3766,12 +3907,13 @@ async function fetchPage(url, onTry, usable){
 }
 
 $("#fetchLink").onclick = async () => {
-  const url = $("#linkIn").value.trim();
+  const url = $("#linkIn").value.trim(), gen = formGen;
   if (!/^https?:\/\//.test(url)) return status("#linkStatus", "That does not look like a web address.", true);
   status("#linkStatus", "Fetching…");
   try {
-    const { html, via } = await fetchPage(url, msg => status("#linkStatus", msg),
+    const { html, via } = await fetchPage(url, msg => gen === formGen && status("#linkStatus", msg),
       h => { const f = extractRecipe(h); return !!(f && f.d && f.d.ing.length); });
+    if (gen !== formGen) return landImport(gen);
     status("#linkStatus", "Reading the page…");
 
     let found = extractRecipe(html);
@@ -3790,16 +3932,18 @@ $("#fetchLink").onclick = async () => {
 
     d.source = new URL(url).hostname.replace(/^www\./,"");
     d.url = url;
+    if (!landImport(gen, d)) return;
     status("#linkStatus", "Got it from " + found.how + ", via " + via +
       (d.steps.length ? "." : ". No method found — you'll need to add the steps.") + " Check it over below.");
-    showDraft(d);
   } catch(err){
+    if (gen !== formGen) return;
     status("#linkStatus", err.message + "." + (err.detail ? " Tried — " + err.detail + "." : "") +
       " Copy the recipe text into the Paste tab instead.", true);
   }
 };
 
 function resetAddForm(){
+  formGen++;
   draft = null; editingId = null;
   shots = [];
   renderShots();
@@ -3929,8 +4073,8 @@ function keyShape(v){
   return "unknown";
 }
 
-$("#syncOff").onclick = () => { db.sync.mode = "off"; Store.save(db); renderSettings(); toast("Sync off"); };
-$("#syncGist").onclick = () => { db.sync.mode = "gist"; Store.save(db); renderSettings(); };
+$("#syncOff").onclick = () => { db.sync.mode = "off"; persist(); renderSettings(); toast("Sync off"); };
+$("#syncGist").onclick = () => { db.sync.mode = "gist"; persist(); renderSettings(); };
 $("#syncToken").addEventListener("change", e => {
   const v = e.target.value.trim();
   if (keyShape(v) === "anthropic"){
@@ -3942,7 +4086,7 @@ $("#syncToken").addEventListener("change", e => {
     $("#shapeOk").onclick = closeSheet;
     return;
   }
-  db.sync.token = v; Store.save(db);
+  db.sync.token = v; persist();
   toast(v ? "Token saved on this phone" : "Token cleared");
 });
 
@@ -3951,7 +4095,7 @@ $("#syncConnect").onclick = async () => {
   toast("Connecting…");
   try {
     if (!db.sync.gistId) await gistCreate();
-    Store.save(db);
+    persist();
     await syncNow(false);
     renderSettings();
   } catch(err){ toast(err.message); }
@@ -3970,7 +4114,7 @@ $("#syncForget").onclick = () => {
     '<button class="btn ghost full" id="forgetNo" style="margin-top:10px">Cancel</button>');
   $("#forgetNo").onclick = closeSheet;
   $("#forgetYes").onclick = () => {
-    db.sync.gistId = ""; db.sync.lastSync = 0; Store.save(db);
+    db.sync.gistId = ""; db.sync.lastSync = 0; persist();
     closeSheet(); renderSettings(); toast("Disconnected");
   };
 };
@@ -3991,7 +4135,7 @@ $("#syncJoin").onclick = () => {
     // unchecked, and with no way to clear it a typo left sync dead for good.
     try { await gistCall("/gists/" + code, { method: "GET" }); }
     catch(err){ return toast("Could not open that store (" + err.message + "). Nothing was changed."); }
-    db.sync.gistId = code; db.sync.mode = "gist"; Store.save(db);
+    db.sync.gistId = code; db.sync.mode = "gist"; persist();
     await syncNow(false);
     renderSettings(); go("shelf");
   };
@@ -4022,7 +4166,7 @@ $("#mergeFile").addEventListener("change", e => {
       const { db: merged, stats } = mergeDb(db, incoming);
       const sync = db.sync;
       db = merged; db.sync = sync;
-      Store.save(db);
+      persist();
       toast(stats.added + " new, " + stats.updated + " updated, " + stats.removed + " removed");
       go("shelf");
     } catch(err){ toast("That file is not a Mise copy"); }
@@ -4098,6 +4242,14 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape") stopCook();
 });
 
+function busy(){
+  const a = document.activeElement;
+  return $("#cook").classList.contains("on") || $("#sheet").classList.contains("on") || shots.length > 0 ||
+    $("#editWrap").style.display !== "none" || !!editingId ||
+    ["#pasteBox","#linkIn","#rawText","#leftIn"].some(q => $(q) && $(q).value.trim()) ||
+    !!(a && /^(INPUT|TEXTAREA)$/.test(a.tagName));
+}
+
 if ("serviceWorker" in navigator){
   window.addEventListener("load", () => {
     // On a first-ever visit there is no controller yet, and the worker's
@@ -4117,12 +4269,27 @@ if ("serviceWorker" in navigator){
     let reloaded = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (reloaded || !wasControlled) return;
+      // Not in the middle of something: a reload empties a half-typed recipe
+      // and loses the step and timers in cook mode. Wait until the app is
+      // next brought back to the front with nothing under way.
+      if (busy()){ waiting = true; return; }
       reloaded = true; location.reload();
+    });
+    let waiting = false;
+    document.addEventListener("visibilitychange", () => {
+      if (waiting && !reloaded && document.visibilityState === "visible" && !busy()){ reloaded = true; location.reload(); }
     });
   });
 }
 
 async function forceUpdate(){
+  // Make sure there is something to fetch before throwing the offline copy
+  // away. Without a signal this used to leave no app at all until one came
+  // back — in the supermarket, with the shopping list in it.
+  try {
+    const r = await fetch("version.txt?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) throw new Error();
+  } catch(e){ closeSheet(); return toast("No connection, so nothing was changed. Try again when you're online."); }
   try {
     if ("caches" in window) for (const k of await caches.keys()) await caches.delete(k);
     if ("serviceWorker" in navigator){

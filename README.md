@@ -187,6 +187,10 @@ photo, the nutrition figures and where it came from.
 - **The shopping list merges.** Two recipes wanting onions produce one
   line. It only merges matching units — 200 g and 2 tbsp stay separate,
   because adding them would be a lie.
+- **Plan my week.** The button on the Plan tab fills the week's empty
+  dinners from your shelf: leftovers first, quick dishes on the nights you
+  mark as busy, no repeats. It runs on the phone with no key, and nothing is
+  saved until you approve it.
 - **Avoid list.** Settings has a list of things never to suggest. It is
   pre-filled with seafood. Matching recipes are hidden from search,
   suggestions and the planner, but nothing is deleted.
